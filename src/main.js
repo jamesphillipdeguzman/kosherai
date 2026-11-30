@@ -2367,6 +2367,20 @@ Cracked black pepper`;
         }
       });
     });
+
+    // Click-to-view full size attached comment image
+    root.querySelectorAll('.comment-image-zoom-btn[data-comment-image-url]').forEach(btn => {
+      btn.addEventListener('click', (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        const url = btn.getAttribute('data-comment-image-url');
+        if (url) {
+          state.commentImageLightboxUrl = url;
+          state.skipDrawerAnimation = true;
+          render();
+        }
+      });
+    });
   }
 
   function updateCommentsDrawerInPlace(recipe) {
@@ -2466,6 +2480,9 @@ Cracked black pepper`;
       state.activeCommentDrawerRecipe = null;
       state.commentsLoadingRecipeId = null;
       state.editingCommentId = null;
+      state.commentPhotoPreview = null;
+      state.commentDraftText = '';
+      state.commentImageLightboxUrl = null;
       render();
     });
   }
@@ -2477,6 +2494,31 @@ Cracked black pepper`;
         state.activeCommentDrawerRecipe = null;
         state.commentsLoadingRecipeId = null;
         state.editingCommentId = null;
+        state.commentPhotoPreview = null;
+        state.commentDraftText = '';
+        state.commentImageLightboxUrl = null;
+        render();
+      }
+    });
+  }
+
+  // Close Comment Image Lightbox
+  const closeCommentLightboxBtn = document.querySelector('#close-comment-image-lightbox-btn');
+  if (closeCommentLightboxBtn) {
+    closeCommentLightboxBtn.addEventListener('click', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      state.commentImageLightboxUrl = null;
+      state.skipDrawerAnimation = true;
+      render();
+    });
+  }
+  const commentLightboxOverlay = document.querySelector('#comment-image-lightbox-overlay');
+  if (commentLightboxOverlay) {
+    commentLightboxOverlay.addEventListener('click', (e) => {
+      if (e.target === commentLightboxOverlay) {
+        state.commentImageLightboxUrl = null;
+        state.skipDrawerAnimation = true;
         render();
       }
     });
@@ -2495,6 +2537,46 @@ Cracked black pepper`;
 
   bindCommentsBodyListeners(document);
 
+  // Comment Photo Attachment Controls (compress max 1024px, 0.8 quality)
+  const commentPhotoBtn = document.querySelector('#comment-photo-btn');
+  const commentPhotoInput = document.querySelector('#comment-photo-input');
+  const removeCommentPhotoBtn = document.querySelector('#remove-comment-photo-btn');
+
+  if (commentPhotoBtn && commentPhotoInput) {
+    commentPhotoBtn.addEventListener('click', (e) => {
+      e.preventDefault();
+      commentPhotoInput.click();
+    });
+  }
+  if (commentPhotoInput) {
+    commentPhotoInput.addEventListener('change', async (e) => {
+      const file = e.target.files?.[0];
+      e.target.value = '';
+      if (!file) return;
+      const textInput = document.querySelector('#comment-text-input');
+      state.commentDraftText = textInput?.value || state.commentDraftText || '';
+      try {
+        const compressedDataUrl = await compressImageForOCR(file, 1024, 0.8);
+        state.commentPhotoPreview = compressedDataUrl;
+        state.skipDrawerAnimation = true;
+        render();
+      } catch (err) {
+        console.warn('Comment photo compression error:', err);
+        showToast?.('Could not process selected photo.', 'error');
+      }
+    });
+  }
+  if (removeCommentPhotoBtn) {
+    removeCommentPhotoBtn.addEventListener('click', (e) => {
+      e.preventDefault();
+      const textInput = document.querySelector('#comment-text-input');
+      state.commentDraftText = textInput?.value || state.commentDraftText || '';
+      state.commentPhotoPreview = null;
+      state.skipDrawerAnimation = true;
+      render();
+    });
+  }
+
   // Submit Recipe Comment / Tip
   const recipeCommentForm = document.querySelector('#recipe-comment-form');
   if (recipeCommentForm) {
@@ -2507,7 +2589,8 @@ Cracked black pepper`;
 
       const userName = (authorInput?.value || state.user?.name || '').trim() || 'Caregiver / Cook';
       const comment = (textInput?.value || '').trim();
-      if (!comment || !rid) return;
+      const photoAttachment = state.commentPhotoPreview || null;
+      if ((!comment && !photoAttachment) || !rid) return;
 
       localStorage.setItem('kosherai_user_name', userName);
       state.commentUserName = userName;
@@ -2518,14 +2601,24 @@ Cracked black pepper`;
       }
 
       try {
-        await postRecipeComment(rid, userName, comment);
+        await postRecipeComment(rid, userName, comment, photoAttachment);
         if (textInput) textInput.value = '';
+        state.commentDraftText = '';
+        state.commentPhotoPreview = null;
         if (submitBtn) {
           submitBtn.disabled = false;
           submitBtn.innerHTML = '<span>Post Tip</span><span class="ml-1">↗</span>';
         }
+        state.skipDrawerAnimation = true;
         if (!updateCommentsDrawerInPlace(state.activeCommentDrawerRecipe)) {
           render();
+        } else {
+          // Clear thumbnail preview in footer without re-animating drawer
+          const previewEl = document.querySelector('#comment-photo-preview-container');
+          if (previewEl) {
+            previewEl.innerHTML = '';
+            previewEl.className = 'hidden';
+          }
         }
       } catch (err) {
         console.error('Failed to post recipe comment:', err);
@@ -4827,6 +4920,13 @@ window.addEventListener('online', () => {
   render();
   refreshScanHistory();
   pushThenRestoreFromNeon();
+  syncPendingRecipeInteractions()
+    .then(() => {
+      if (state.activeCommentDrawerRecipe) {
+        updateCommentsDrawerInPlace(state.activeCommentDrawerRecipe);
+      }
+    })
+    .catch(() => {});
 });
 window.addEventListener('offline', () => {
   state.isOnline = false;

@@ -1,6 +1,14 @@
 // Client-Side Recipe Interactions Service (Views, Likes & Comments with Offline Queue)
 // Handles optimistic updates, localStorage caching, and synchronization with /api/recipe-interactions
 import { getAuthHeaders } from './authHeaders.js';
+import { uploadReceiptImageToCloudinary } from '../utils/cloudinary.js';
+import {
+  saveRecipeCommentToIndexedDB,
+  getRecipeCommentsFromIndexedDB,
+  getUnsyncedRecipeCommentsFromIndexedDB,
+  markRecipeCommentAsSyncedInIndexedDB,
+  deleteRecipeCommentFromIndexedDB
+} from './indexedDbStorage.js';
 
 export const STORAGE_KEYS = {
   LIKED_RECIPES: 'kosherai_liked_recipes',
@@ -187,18 +195,46 @@ export async function fetchRecipeDetails(recipeId) {
       if (res && res.ok) {
         const data = await res.json();
         const latestLocal = getCachedRecipeInteraction(recipeId);
+        const remoteComments = Array.isArray(data.comments) ? data.comments : [];
+        // Preserve any unsynced local/IndexedDB comments not yet in Neon
+        const idbComments = await getRecipeCommentsFromIndexedDB(recipeId).catch(() => []);
+        const remoteIds = new Set(remoteComments.map(c => c.id));
+        const pendingLocal = [
+          ...idbComments.filter(c => c && c.synced === false && !remoteIds.has(c.id)),
+          ...(latestLocal.comments || []).filter(c => c && c.synced === false && !remoteIds.has(c.id))
+        ];
+        const pendingUnique = Array.from(new Map(pendingLocal.map(c => [c.id, c])).values());
+        const mergedComments = [...pendingUnique, ...remoteComments];
+
+        // Persist remote comments into IndexedDB cache
+        for (const rc of remoteComments) {
+          saveRecipeCommentToIndexedDB(rc, true).catch(() => {});
+        }
+
         const updated = {
           views: data.views !== undefined ? data.views : latestLocal.views,
           likes: data.likes !== undefined ? data.likes : latestLocal.likes,
-          commentsCount: Array.isArray(data.comments) ? data.comments.length : latestLocal.commentsCount,
-          comments: Array.isArray(data.comments) ? data.comments : latestLocal.comments
+          commentsCount: Array.isArray(data.comments) ? mergedComments.length : latestLocal.commentsCount,
+          comments: Array.isArray(data.comments) ? mergedComments : latestLocal.comments
         };
         setCachedRecipeInteraction(recipeId, updated);
         return updated;
       }
+      const idbFallback = await getRecipeCommentsFromIndexedDB(recipeId).catch(() => []);
+      if (idbFallback.length > 0 && (!localData.comments || localData.comments.length === 0)) {
+        const hydrated = { ...localData, comments: idbFallback, commentsCount: idbFallback.length };
+        setCachedRecipeInteraction(recipeId, hydrated);
+        return hydrated;
+      }
       return getCachedRecipeInteraction(recipeId);
     } catch (err) {
       console.warn(`[recipeInteractions] fetchRecipeDetails notice for ${recipeId}:`, err.message);
+      const idbFallback = await getRecipeCommentsFromIndexedDB(recipeId).catch(() => []);
+      if (idbFallback.length > 0 && (!localData.comments || localData.comments.length === 0)) {
+        const hydrated = { ...localData, comments: idbFallback, commentsCount: idbFallback.length };
+        setCachedRecipeInteraction(recipeId, hydrated);
+        return hydrated;
+      }
       return getCachedRecipeInteraction(recipeId);
     } finally {
       inFlightRecipeDetailFetches.delete(recipeId);
@@ -321,26 +357,35 @@ export function clearRecipeInteractionsCache() {
 }
 
 /**
- * Posts a community compliance tip / comment on a recipe
+ * Posts a community compliance tip / comment on a recipe (with optional photo attachment)
  * @param {string} recipeId
  * @param {string} userName
  * @param {string} comment
+ * @param {string|Blob|File|null} [imageSource=null]
  * @returns {Promise<object>} The posted comment
  */
-export async function postRecipeComment(recipeId, userName, comment) {
-  if (!recipeId || !comment || !comment.trim()) {
+export async function postRecipeComment(recipeId, userName, comment, imageSource = null) {
+  const trimmedComment = (comment || '').trim();
+  const hasImage = Boolean(imageSource);
+  if (!recipeId || (!trimmedComment && !hasImage)) {
     throw new Error('Recipe ID and comment text are required.');
   }
+
+  const initialImageUrl = typeof imageSource === 'string' && imageSource.trim()
+    ? imageSource.trim()
+    : (imageSource && typeof imageSource === 'object' && typeof imageSource.dataUrl === 'string' ? imageSource.dataUrl : null);
 
   const commentObj = {
     id: `comment_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
     recipeId,
     userName: (userName || 'Caregiver / Cook').trim() || 'Caregiver / Cook',
-    comment: comment.trim(),
+    comment: trimmedComment,
+    imageUrl: initialImageUrl,
+    synced: false,
     createdAt: new Date().toISOString()
   };
 
-  // 1. Optimistic update in cache
+  // 1. Optimistic update in localStorage cache & IndexedDB
   const current = getCachedRecipeInteraction(recipeId);
   const previousComments = Array.isArray(current.comments) ? current.comments : [];
   const updatedComments = [commentObj, ...previousComments];
@@ -348,6 +393,7 @@ export async function postRecipeComment(recipeId, userName, comment) {
     comments: updatedComments,
     commentsCount: updatedComments.length
   });
+  await saveRecipeCommentToIndexedDB(commentObj, false).catch(() => {});
 
   // 2. Dispatch to API or queue
   const isOnline = typeof navigator !== 'undefined' && typeof navigator.onLine === 'boolean' ? navigator.onLine : true;
@@ -357,6 +403,25 @@ export async function postRecipeComment(recipeId, userName, comment) {
   }
 
   try {
+    // Upload photo attachment to Cloudinary if present and not already a remote URL
+    if (imageSource) {
+      const isAlreadyRemote = typeof imageSource === 'string' && /^https?:\/\//i.test(imageSource);
+      if (!isAlreadyRemote) {
+        const secureUrl = await uploadReceiptImageToCloudinary(imageSource);
+        if (!secureUrl) {
+          // Retain local photo in IndexedDB & queue for automatic retry when upload succeeds
+          queueRecipeAction({ action: 'comment', ...commentObj });
+          return commentObj;
+        }
+        commentObj.imageUrl = secureUrl;
+        const latestBeforePost = getCachedRecipeInteraction(recipeId);
+        setCachedRecipeInteraction(recipeId, {
+          comments: (latestBeforePost.comments || []).map(c => c.id === commentObj.id ? { ...c, imageUrl: secureUrl } : c)
+        });
+        await saveRecipeCommentToIndexedDB(commentObj, false).catch(() => {});
+      }
+    }
+
     const res = await fetch('/api/recipe-interactions', {
       method: 'POST',
       headers: getAuthHeaders({ 'Content-Type': 'application/json' }),
@@ -366,34 +431,43 @@ export async function postRecipeComment(recipeId, userName, comment) {
         id: commentObj.id,
         recipeId,
         userName: commentObj.userName,
-        comment: commentObj.comment
+        comment: commentObj.comment,
+        imageUrl: commentObj.imageUrl
       })
     });
 
     if (res && res.ok) {
       const data = await res.json();
       if (data && data.comment) {
+        const syncedComment = {
+          ...data.comment,
+          imageUrl: data.comment.imageUrl || commentObj.imageUrl || null,
+          synced: true
+        };
         const latest = getCachedRecipeInteraction(recipeId);
         const reconciled = (latest.comments || []).map(c =>
-          c.id === commentObj.id ? data.comment : c
+          c.id === commentObj.id ? syncedComment : c
         );
-        if (!reconciled.some(c => c.id === data.comment.id)) {
-          reconciled.unshift(data.comment);
+        if (!reconciled.some(c => c.id === syncedComment.id)) {
+          reconciled.unshift(syncedComment);
         }
         setCachedRecipeInteraction(recipeId, {
           comments: reconciled,
           commentsCount: reconciled.length
         });
-        return data.comment;
+        await markRecipeCommentAsSyncedInIndexedDB(commentObj.id, syncedComment).catch(() => {});
+        return syncedComment;
       }
-      return commentObj;
+      await markRecipeCommentAsSyncedInIndexedDB(commentObj.id, { ...commentObj, synced: true }).catch(() => {});
+      return { ...commentObj, synced: true };
     }
 
-    // Server rejected the request (e.g. 401 Unauthorized, 400, 500): rollback optimistic cache
+    // Server rejected the request (e.g. 401 Unauthorized, 400, 500): rollback optimistic cache & IndexedDB
     setCachedRecipeInteraction(recipeId, {
       comments: previousComments,
       commentsCount: previousComments.length
     });
+    await deleteRecipeCommentFromIndexedDB(commentObj.id).catch(() => {});
     let errData = {};
     try {
       errData = await res.json();
@@ -487,15 +561,25 @@ export async function deleteRecipeComment(recipeId, commentId) {
     comments: updatedList,
     commentsCount: updatedList.length
   });
+  await deleteRecipeCommentFromIndexedDB(commentId).catch(() => {});
 
   return true;
 }
 
 /**
- * Synchronizes any queued offline interactions (views, likes, comments)
+ * Synchronizes any queued offline interactions (views, likes, comments + photo attachments)
  */
 export async function syncPendingRecipeInteractions() {
-  const pending = getPendingRecipeActions();
+  const pendingFromLs = getPendingRecipeActions();
+  const unsyncedIdbComments = await getUnsyncedRecipeCommentsFromIndexedDB().catch(() => []);
+  const pendingCommentIds = new Set(pendingFromLs.filter(a => a?.action === 'comment' && a?.id).map(a => a.id));
+  const pending = [
+    ...pendingFromLs,
+    ...unsyncedIdbComments
+      .filter(c => c && c.id && !pendingCommentIds.has(c.id))
+      .map(c => ({ action: 'comment', ...c }))
+  ];
+
   if (!pending.length || typeof fetch !== 'function') return { synced: 0, remaining: pending.length };
 
   const isOnline = typeof navigator !== 'undefined' && typeof navigator.onLine === 'boolean' ? navigator.onLine : true;
@@ -506,16 +590,49 @@ export async function syncPendingRecipeInteractions() {
 
   for (const actionItem of pending) {
     try {
+      const payload = { ...actionItem };
+      if (payload.action === 'comment' && payload.imageUrl && (payload.imageUrl.startsWith('data:') || payload.imageUrl.startsWith('blob:'))) {
+        const secureUrl = await uploadReceiptImageToCloudinary(payload.imageUrl);
+        if (!secureUrl) {
+          // Keep in queue until Cloudinary upload succeeds
+          remaining.push(actionItem);
+          continue;
+        }
+        payload.imageUrl = secureUrl;
+        actionItem.imageUrl = secureUrl;
+        if (payload.recipeId) {
+          const cached = getCachedRecipeInteraction(payload.recipeId);
+          setCachedRecipeInteraction(payload.recipeId, {
+            comments: (cached.comments || []).map(c => c.id === payload.id ? { ...c, imageUrl: secureUrl } : c)
+          });
+          await saveRecipeCommentToIndexedDB({ ...payload, synced: false }, false).catch(() => {});
+        }
+      }
+
       const res = await fetch('/api/recipe-interactions', {
         method: 'POST',
         headers: getAuthHeaders({ 'Content-Type': 'application/json' }),
         credentials: 'include',
-        body: JSON.stringify(actionItem)
+        body: JSON.stringify(payload)
       });
       if (res && res.ok) {
         synced++;
+        if (payload.action === 'comment' && payload.id) {
+          const data = await res.json().catch(() => null);
+          const serverComment = data?.comment ? { ...data.comment, imageUrl: data.comment.imageUrl || payload.imageUrl || null, synced: true } : { ...payload, synced: true };
+          await markRecipeCommentAsSyncedInIndexedDB(payload.id, serverComment).catch(() => {});
+          if (payload.recipeId) {
+            const cached = getCachedRecipeInteraction(payload.recipeId);
+            setCachedRecipeInteraction(payload.recipeId, {
+              comments: (cached.comments || []).map(c => c.id === payload.id ? { ...c, ...serverComment, synced: true } : c)
+            });
+          }
+        }
       } else if (res && (res.status === 400 || res.status === 403 || res.status === 404)) {
         // Drop permanent client/authorization errors so they don't block the queue
+        if (payload.action === 'comment' && payload.id) {
+          await deleteRecipeCommentFromIndexedDB(payload.id).catch(() => {});
+        }
       } else {
         remaining.push(actionItem);
       }
@@ -524,6 +641,8 @@ export async function syncPendingRecipeInteractions() {
     }
   }
 
-  localStorage.setItem(STORAGE_KEYS.PENDING_ACTIONS, JSON.stringify(remaining));
+  if (typeof localStorage !== 'undefined') {
+    localStorage.setItem(STORAGE_KEYS.PENDING_ACTIONS, JSON.stringify(remaining));
+  }
   return { synced, remaining: remaining.length };
 }

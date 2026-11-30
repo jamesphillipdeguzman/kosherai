@@ -2,12 +2,13 @@
 // Stores shopping_trips, grocery_purchases, and food_waste_logs locally with sync tracking
 
 const DB_NAME = 'kosherai_offline_db';
-const DB_VERSION = 1;
+const DB_VERSION = 2;
 
 export const STORES = {
   TRIPS: 'shopping_trips',
   GROCERY_PURCHASES: 'grocery_purchases',
-  FOOD_WASTE: 'food_waste_logs'
+  FOOD_WASTE: 'food_waste_logs',
+  RECIPE_COMMENTS: 'recipe_comments'
 };
 
 let dbInstance = null;
@@ -48,6 +49,14 @@ export async function openIndexedDB() {
         const wasteStore = db.createObjectStore(STORES.FOOD_WASTE, { keyPath: 'id' });
         wasteStore.createIndex('synced', 'synced', { unique: false });
         wasteStore.createIndex('date', 'date', { unique: false });
+      }
+
+      // 4. recipe_comments store (supports optional offline photo attachments)
+      if (!db.objectStoreNames.contains(STORES.RECIPE_COMMENTS)) {
+        const commentStore = db.createObjectStore(STORES.RECIPE_COMMENTS, { keyPath: 'id' });
+        commentStore.createIndex('recipeId', 'recipeId', { unique: false });
+        commentStore.createIndex('synced', 'synced', { unique: false });
+        commentStore.createIndex('createdAt', 'createdAt', { unique: false });
       }
     };
 
@@ -344,6 +353,112 @@ export async function markFoodWasteAsSyncedInIndexedDB(id) {
   });
 }
 
+/**
+ * Saves or updates a recipe comment (including optional offline photo data URL or remote Cloudinary URL) in IndexedDB.
+ */
+export async function saveRecipeCommentToIndexedDB(commentRecord, synced = false) {
+  const db = await openIndexedDB();
+  if (!db || !commentRecord || !commentRecord.id) return false;
+
+  return new Promise((resolve) => {
+    try {
+      const tx = db.transaction(STORES.RECIPE_COMMENTS, 'readwrite');
+      const store = tx.objectStore(STORES.RECIPE_COMMENTS);
+      store.put({
+        ...commentRecord,
+        imageUrl: commentRecord.imageUrl || null,
+        synced: Boolean(synced)
+      });
+      tx.oncomplete = () => resolve(true);
+      tx.onerror = () => resolve(false);
+    } catch {
+      resolve(false);
+    }
+  });
+}
+
+/**
+ * Retrieves recipe comments from IndexedDB (all or filtered by recipeId), newest first.
+ */
+export async function getRecipeCommentsFromIndexedDB(recipeId = null) {
+  const db = await openIndexedDB();
+  if (!db) return [];
+
+  return new Promise((resolve) => {
+    try {
+      const tx = db.transaction(STORES.RECIPE_COMMENTS, 'readonly');
+      const store = tx.objectStore(STORES.RECIPE_COMMENTS);
+      const req = recipeId ? store.index('recipeId').getAll(recipeId) : store.getAll();
+      req.onsuccess = () => {
+        const list = Array.isArray(req.result) ? req.result : [];
+        list.sort((a, b) => new Date(b.createdAt || 0).getTime() - new Date(a.createdAt || 0).getTime());
+        resolve(list);
+      };
+      req.onerror = () => resolve([]);
+    } catch {
+      resolve([]);
+    }
+  });
+}
+
+/**
+ * Retrieves all unsynced recipe comments (synced === false) from IndexedDB.
+ */
+export async function getUnsyncedRecipeCommentsFromIndexedDB() {
+  const all = await getRecipeCommentsFromIndexedDB(null);
+  return all.filter(c => c && c.synced === false);
+}
+
+/**
+ * Marks a recipe comment as synced in IndexedDB and optionally updates fields (e.g., Cloudinary secure_url).
+ */
+export async function markRecipeCommentAsSyncedInIndexedDB(id, syncedRecord = null) {
+  const db = await openIndexedDB();
+  if (!db || !id) return false;
+
+  return new Promise((resolve) => {
+    try {
+      const tx = db.transaction(STORES.RECIPE_COMMENTS, 'readwrite');
+      const store = tx.objectStore(STORES.RECIPE_COMMENTS);
+      const req = store.get(id);
+      req.onsuccess = () => {
+        const base = req.result || syncedRecord;
+        if (base) {
+          store.put({
+            ...base,
+            ...(syncedRecord || {}),
+            id,
+            synced: true
+          });
+        }
+      };
+      tx.oncomplete = () => resolve(true);
+      tx.onerror = () => resolve(false);
+    } catch {
+      resolve(false);
+    }
+  });
+}
+
+/**
+ * Deletes a recipe comment from IndexedDB.
+ */
+export async function deleteRecipeCommentFromIndexedDB(id) {
+  const db = await openIndexedDB();
+  if (!db || !id) return false;
+
+  return new Promise((resolve) => {
+    try {
+      const tx = db.transaction(STORES.RECIPE_COMMENTS, 'readwrite');
+      tx.objectStore(STORES.RECIPE_COMMENTS).delete(id);
+      tx.oncomplete = () => resolve(true);
+      tx.onerror = () => resolve(false);
+    } catch {
+      resolve(false);
+    }
+  });
+}
+
 export default {
   openIndexedDB,
   saveTripToIndexedDB,
@@ -356,5 +471,10 @@ export default {
   getFoodWasteFromIndexedDB,
   getUnsyncedFoodWasteFromIndexedDB,
   markFoodWasteAsSyncedInIndexedDB,
+  saveRecipeCommentToIndexedDB,
+  getRecipeCommentsFromIndexedDB,
+  getUnsyncedRecipeCommentsFromIndexedDB,
+  markRecipeCommentAsSyncedInIndexedDB,
+  deleteRecipeCommentFromIndexedDB,
   STORES
 };

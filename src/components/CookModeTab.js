@@ -659,6 +659,26 @@ export function renderCommentsDrawerBody(recipe, state = {}) {
               <div class="comment-content">
                 ${escapeHtml(c.comment)}
               </div>
+              ${c.imageUrl ? `
+                <div class="mt-2">
+                  <button
+                    type="button"
+                    class="comment-image-zoom-btn block rounded-lg overflow-hidden border border-slate-200 dark:border-slate-700 hover:opacity-95 transition-opacity focus:outline-none focus:ring-2 focus:ring-teal-500"
+                    data-comment-image-url="${escapeHtml(c.imageUrl)}"
+                    aria-label="View attached photo full size"
+                    title="Click to view full size"
+                    style="background: transparent; padding: 0; cursor: zoom-in; max-width: 100%;"
+                  >
+                    <img
+                      src="${escapeHtml(c.imageUrl)}"
+                      alt="Community tip attachment"
+                      loading="lazy"
+                      class="rounded-lg object-cover block"
+                      style="max-height: 180px; width: auto; max-width: 100%;"
+                    />
+                  </button>
+                </div>
+              ` : ''}
             `}
           </div>
         `;
@@ -729,15 +749,48 @@ export function renderRecipeCommentsDrawer(recipe, state = {}) {
             </div>
             <div class="mb-2">
               <label for="comment-text-input" class="sr-only">Your Clinical Tip or Review</label>
-              <textarea 
-                id="comment-text-input" 
-                class="form-input text-xs w-full py-2 px-3 rounded-lg resize-none" 
-                rows="3" 
-                placeholder="Share a clinical compliance tip, brand recommendation, or substitution (e.g. 'Used non-iodized kosher salt and pure coconut oil')..."
-                required
-              ></textarea>
+              <div class="flex items-start gap-2">
+                <textarea 
+                  id="comment-text-input" 
+                  class="form-input text-xs w-full py-2 px-3 rounded-lg resize-none flex-1 min-w-0" 
+                  rows="3" 
+                  placeholder="Share a clinical compliance tip, brand recommendation, or substitution (e.g. 'Used non-iodized kosher salt and pure coconut oil')..."
+                >${escapeHtml(state.commentDraftText || '')}</textarea>
+                <button
+                  type="button"
+                  id="comment-photo-btn"
+                  class="shrink-0 inline-flex items-center justify-center w-9 h-9 rounded-lg border border-slate-300 dark:border-slate-600 bg-slate-50 dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:text-teal-600 dark:hover:text-teal-400 hover:border-teal-500/50 transition-colors cursor-pointer"
+                  aria-label="Attach photo"
+                  title="Attach optional photo"
+                >
+                  <svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+                    <path stroke-linecap="round" stroke-linejoin="round" d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z" />
+                    <circle cx="12" cy="13" r="4" />
+                  </svg>
+                </button>
+                <input type="file" id="comment-photo-input" accept="image/*" style="display: none;" />
+              </div>
+              <div id="comment-photo-preview-container" class="${state.commentPhotoPreview ? 'mt-2 flex items-center gap-2.5' : 'hidden'}">
+                ${state.commentPhotoPreview ? `
+                  <div class="relative inline-block">
+                    <img
+                      src="${escapeHtml(state.commentPhotoPreview)}"
+                      alt="Selected photo preview"
+                      class="w-14 h-14 rounded-lg object-cover border border-slate-300 dark:border-slate-600"
+                    />
+                    <button
+                      type="button"
+                      id="remove-comment-photo-btn"
+                      class="absolute -top-1.5 -right-1.5 w-5 h-5 rounded-full bg-rose-600 hover:bg-rose-700 text-white text-[11px] font-bold flex items-center justify-center shadow cursor-pointer"
+                      aria-label="Remove attached photo"
+                      title="Remove photo"
+                    >✕</button>
+                  </div>
+                  <span class="text-[11px] text-slate-500 dark:text-slate-400">Photo ready to attach</span>
+                ` : ''}
+              </div>
             </div>
-            <div class="flex justify-between items-center">
+            <div class="flex justify-between items-center gap-2 flex-wrap">
               <span class="text-[11px] text-slate-500 dark:text-slate-400">
                 🔒 Synced to Neon database & cached locally
               </span>
@@ -755,6 +808,31 @@ export function renderRecipeCommentsDrawer(recipe, state = {}) {
           `}
         </div>
       </div>
+      ${state.commentImageLightboxUrl ? `
+        <div
+          id="comment-image-lightbox-overlay"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Full size tip photo"
+          style="position: fixed; inset: 0; z-index: 80; background: rgba(2, 6, 23, 0.92); backdrop-filter: blur(4px); display: flex; flex-direction: column; align-items: center; justify-content: center; padding: 16px;"
+        >
+          <div style="width: 100%; max-width: 960px; display: flex; justify-content: flex-end; margin-bottom: 10px;">
+            <button
+              type="button"
+              id="close-comment-image-lightbox-btn"
+              aria-label="Close photo preview"
+              style="background: #1e293b; color: #f8fafc; border: 1px solid #475569; border-radius: 9999px; width: 38px; height: 38px; font-size: 1.1rem; cursor: pointer; display: inline-flex; align-items: center; justify-content: center;"
+            >✕</button>
+          </div>
+          <div style="max-width: 960px; max-height: 85vh; overflow: auto; border-radius: 12px;">
+            <img
+              src="${escapeHtml(state.commentImageLightboxUrl)}"
+              alt="Community tip full size attachment"
+              style="display: block; max-width: 100%; max-height: 82vh; width: auto; height: auto; object-fit: contain; border-radius: 10px;"
+            />
+          </div>
+        </div>
+      ` : ''}
     </div>
   `;
 }

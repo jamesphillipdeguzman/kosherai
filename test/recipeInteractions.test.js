@@ -136,4 +136,185 @@ assert.strictEqual(cached.commentsCount, 1, 'Cached comments count should match'
 
 console.log('  ✅ Client interactions storage verified.');
 
+// ----------------------------------------------------
+// Test 5: API GET/POST image_url persistence (without modifying schema)
+// ----------------------------------------------------
+console.log('\nTest 5: API GET/POST image_url persistence & ensureRecipeInteractionsTables unchanged');
+{
+  const { createRecipeInteractionsHandler } = await import('../api/recipe-interactions.js');
+  const storedComments = [];
+  const dbSql = async (strings, ...values) => {
+    const q = strings.join(' ').trim();
+    if (q.includes('INSERT INTO recipe_comments')) {
+      const row = {
+        id: values[0],
+        recipeId: values[1],
+        userId: values[2],
+        userName: values[3],
+        comment: values[4],
+        imageUrl: values[5],
+        createdAt: new Date().toISOString()
+      };
+      storedComments.unshift(row);
+      return [row];
+    }
+    if (q.includes('FROM recipe_comments') && q.includes('WHERE recipe_id =')) {
+      return storedComments.filter(c => c.recipeId === values[0]);
+    }
+    return [];
+  };
+  dbSql.query = async () => [];
+
+  const dbHandler = createRecipeInteractionsHandler({
+    createSql: () => dbSql,
+    getAuthenticatedUser: async () => ({ id: 'user_photo_1', name: 'Chef Maria' })
+  });
+
+  process.env.DATABASE_URL = 'postgresql://neondb_owner:pass@ep-test.neon.tech/neondb?sslmode=require';
+  try {
+    // Text-only comment
+    const textOnly = createMockReqRes('POST', {
+      action: 'comment',
+      recipeId: 'lid-tinola',
+      comment: 'Fresh ginger works great.'
+    });
+    await dbHandler(textOnly.req, textOnly.res);
+    assert.strictEqual(textOnly.getStatus(), 201);
+    assert.strictEqual(textOnly.getData().comment.imageUrl, null);
+
+    // Photo + text comment
+    const withPhoto = createMockReqRes('POST', {
+      action: 'comment',
+      recipeId: 'lid-tinola',
+      comment: 'Here is the kosher salt pack I used.',
+      imageUrl: 'https://res.cloudinary.com/dego6hgcb/image/upload/v1/kosherai/receipts/salt.jpg'
+    });
+    await dbHandler(withPhoto.req, withPhoto.res);
+    assert.strictEqual(withPhoto.getStatus(), 201);
+    assert.strictEqual(
+      withPhoto.getData().comment.imageUrl,
+      'https://res.cloudinary.com/dego6hgcb/image/upload/v1/kosherai/receipts/salt.jpg'
+    );
+
+    // GET returns both with imageUrl intact
+    const getWithPhotos = createMockReqRes('GET', {}, '/api/recipe-interactions?recipeId=lid-tinola');
+    await dbHandler(getWithPhotos.req, getWithPhotos.res);
+    assert.strictEqual(getWithPhotos.getStatus(), 200);
+    assert.strictEqual(getWithPhotos.getData().comments.length, 2);
+    assert.strictEqual(
+      getWithPhotos.getData().comments[0].imageUrl,
+      'https://res.cloudinary.com/dego6hgcb/image/upload/v1/kosherai/receipts/salt.jpg'
+    );
+    assert.ok(!allQueriesText.includes('image_url'), 'ensureRecipeInteractionsTables must not recreate or alter image_url');
+  } finally {
+    if (origDb === undefined) delete process.env.DATABASE_URL;
+    else process.env.DATABASE_URL = origDb;
+  }
+}
+console.log('  ✅ API GET/POST image_url persistence verified.');
+
+// ----------------------------------------------------
+// Test 6: Online & Offline-to-Online Photo Attachment Sync
+// ----------------------------------------------------
+console.log('\nTest 6: Online photo upload and offline-to-online photo sync');
+{
+  const {
+    postRecipeComment,
+    syncPendingRecipeInteractions,
+    getPendingRecipeActions
+  } = await import('../src/services/recipeInteractionsStorage.js');
+
+  globalThis.localStorage.clear();
+  const origFetch = globalThis.fetch;
+  const origNavDesc = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
+  const fakeDataUrl = 'data:image/jpeg;base64,' + Buffer.from('test-photo-bytes').toString('base64');
+  let cloudinaryUploads = 0;
+  const apiPosts = [];
+
+  globalThis.fetch = async (url, opts = {}) => {
+    if (String(url).includes('api.cloudinary.com')) {
+      cloudinaryUploads++;
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({ secure_url: `https://res.cloudinary.com/dego6hgcb/image/upload/v${cloudinaryUploads}/tip.jpg` })
+      };
+    }
+    if (String(url).includes('/api/recipe-interactions') && opts.method === 'POST') {
+      const body = JSON.parse(opts.body);
+      apiPosts.push(body);
+      return {
+        ok: true,
+        status: 201,
+        json: async () => ({ success: true, action: 'comment', comment: { ...body, createdAt: new Date().toISOString() } })
+      };
+    }
+    return { ok: false, status: 404, json: async () => ({}) };
+  };
+
+  try {
+    // 1. Offline submission retains compressed data URL in queue & cache
+    Object.defineProperty(globalThis, 'navigator', { value: { onLine: false }, configurable: true });
+    const offlineComment = await postRecipeComment('lid-tinola', 'Nurse Joy', 'Offline tip with photo', fakeDataUrl);
+    assert.strictEqual(offlineComment.imageUrl, fakeDataUrl, 'Offline tip must retain its photo data URL');
+    assert.strictEqual(getPendingRecipeActions().length, 1, 'Offline tip must be queued');
+    assert.strictEqual(cloudinaryUploads, 0, 'Must not attempt Cloudinary upload while offline');
+
+    // 2. Connectivity returns -> syncPendingRecipeInteractions uploads to Cloudinary first, then posts secure_url
+    Object.defineProperty(globalThis, 'navigator', { value: { onLine: true }, configurable: true });
+    const syncRes = await syncPendingRecipeInteractions();
+    assert.strictEqual(syncRes.synced, 1);
+    assert.strictEqual(syncRes.remaining, 0);
+    assert.strictEqual(cloudinaryUploads, 1, 'Queued photo must upload to Cloudinary when back online');
+    assert.strictEqual(apiPosts.length, 1);
+    assert.strictEqual(apiPosts[0].imageUrl, 'https://res.cloudinary.com/dego6hgcb/image/upload/v1/tip.jpg');
+
+    // 3. Online photo+text submission uploads to Cloudinary and posts secure_url
+    const onlineComment = await postRecipeComment('lid-tinola', 'Nurse Joy', 'Online photo tip', fakeDataUrl);
+    assert.strictEqual(cloudinaryUploads, 2);
+    assert.strictEqual(onlineComment.imageUrl, 'https://res.cloudinary.com/dego6hgcb/image/upload/v2/tip.jpg');
+  } finally {
+    globalThis.fetch = origFetch;
+    if (origNavDesc) Object.defineProperty(globalThis, 'navigator', origNavDesc);
+  }
+}
+console.log('  ✅ Online & offline-to-online photo attachment sync verified.');
+
+// ----------------------------------------------------
+// Test 7: CookModeTab Comments Drawer Photo UI & Lightbox
+// ----------------------------------------------------
+console.log('\nTest 7: CookModeTab renders camera upload, preview, lazy image, and lightbox');
+{
+  const { renderRecipeCommentsDrawer } = await import('../src/components/CookModeTab.js');
+  setCachedRecipeInteraction('lid-tinola', {
+    views: 3,
+    likes: 1,
+    commentsCount: 1,
+    comments: [{
+      id: 'c_img_1',
+      recipeId: 'lid-tinola',
+      userName: 'Maria',
+      comment: 'Verified brand!',
+      imageUrl: 'https://res.cloudinary.com/dego6hgcb/image/upload/v1/brand.jpg',
+      createdAt: new Date().toISOString()
+    }]
+  });
+
+  const html = renderRecipeCommentsDrawer(
+    { id: 'lid-tinola', title: 'Low-Iodine Chicken Tinola' },
+    {
+      user: { id: 'u1', name: 'Maria' },
+      commentPhotoPreview: 'data:image/jpeg;base64,abc',
+      commentImageLightboxUrl: 'https://res.cloudinary.com/dego6hgcb/image/upload/v1/brand.jpg'
+    }
+  );
+  assert.ok(html.includes('id="comment-photo-btn"'), 'Camera upload button must render');
+  assert.ok(html.includes('id="comment-photo-input"'), 'Hidden file input must render');
+  assert.ok(html.includes('id="remove-comment-photo-btn"'), 'Remove photo button must render when preview is set');
+  assert.ok(html.includes('loading="lazy"'), 'Attached comment images must use lazy loading');
+  assert.ok(html.includes('data-comment-image-url="https://res.cloudinary.com/dego6hgcb/image/upload/v1/brand.jpg"'), 'Click-to-view trigger must render');
+  assert.ok(html.includes('id="comment-image-lightbox-overlay"'), 'Full-size lightbox must render when open');
+}
+console.log('  ✅ CookModeTab photo attachment UI & lightbox verified.');
+
 console.log('\n🎉 ALL RECIPE INTERACTIONS TESTS PASSED SUCCESSFULLY!');

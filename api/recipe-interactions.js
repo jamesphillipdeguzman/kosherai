@@ -172,6 +172,7 @@ export function createRecipeInteractionsHandler(deps = {}) {
           recipeId: body.recipeId,
           userName: body.userName || 'Caregiver / Cook',
           comment: body.comment || '',
+          imageUrl: (body.imageUrl || body.image_url || null),
           createdAt: new Date().toISOString()
         } : undefined
       });
@@ -234,7 +235,7 @@ export function createRecipeInteractionsHandler(deps = {}) {
         `;
 
         const commentRows = await sql`
-          SELECT id, recipe_id AS "recipeId", user_id AS "userId", user_name AS "userName", comment, created_at AS "createdAt"
+          SELECT id, recipe_id AS "recipeId", user_id AS "userId", user_name AS "userName", comment, image_url AS "imageUrl", created_at AS "createdAt"
           FROM recipe_comments
           WHERE recipe_id = ${recipeId}
           ORDER BY created_at DESC
@@ -252,6 +253,7 @@ export function createRecipeInteractionsHandler(deps = {}) {
             userId: c.userId || null,
             userName: c.userName || 'Caregiver / Cook',
             comment: c.comment,
+            imageUrl: c.imageUrl || null,
             createdAt: c.createdAt
           }))
         });
@@ -367,7 +369,9 @@ export function createRecipeInteractionsHandler(deps = {}) {
         }
 
         const rawComment = (body.comment || '').trim();
-        if (!rawComment) {
+        const rawImageUrl = body.imageUrl ?? body.image_url ?? null;
+        const imageUrl = (typeof rawImageUrl === 'string' && rawImageUrl.trim()) ? rawImageUrl.trim() : null;
+        if (!rawComment && !imageUrl) {
           return sendJson(res, 400, {
             error: 'MISSING_COMMENT_TEXT',
             message: 'Comment text cannot be empty.'
@@ -379,9 +383,9 @@ export function createRecipeInteractionsHandler(deps = {}) {
         const userName = (authUser.name || body.userName || 'Caregiver / Cook').trim() || 'Caregiver / Cook';
 
         const rows = await sql`
-          INSERT INTO recipe_comments (id, recipe_id, user_id, user_name, comment, created_at)
-          VALUES (${commentId}, ${recipeId}, ${userId}, ${userName}, ${rawComment}, NOW())
-          RETURNING id, recipe_id AS "recipeId", user_id AS "userId", user_name AS "userName", comment, created_at AS "createdAt";
+          INSERT INTO recipe_comments (id, recipe_id, user_id, user_name, comment, image_url, created_at)
+          VALUES (${commentId}, ${recipeId}, ${userId}, ${userName}, ${rawComment}, ${imageUrl}, NOW())
+          RETURNING id, recipe_id AS "recipeId", user_id AS "userId", user_name AS "userName", comment, image_url AS "imageUrl", created_at AS "createdAt";
         `;
 
         const inserted = rows[0] || {
@@ -390,6 +394,7 @@ export function createRecipeInteractionsHandler(deps = {}) {
           userId,
           userName,
           comment: rawComment,
+          imageUrl,
           createdAt: new Date().toISOString()
         };
 
@@ -402,6 +407,7 @@ export function createRecipeInteractionsHandler(deps = {}) {
             userId: inserted.userId,
             userName: inserted.userName,
             comment: inserted.comment,
+            imageUrl: inserted.imageUrl || null,
             createdAt: inserted.createdAt
           }
         });
@@ -476,7 +482,7 @@ export function createRecipeInteractionsHandler(deps = {}) {
         UPDATE recipe_comments
         SET comment = ${rawComment}
         WHERE id = ${commentId}
-        RETURNING id, recipe_id AS "recipeId", user_id AS "userId", user_name AS "userName", comment, created_at AS "createdAt";
+        RETURNING id, recipe_id AS "recipeId", user_id AS "userId", user_name AS "userName", comment, image_url AS "imageUrl", created_at AS "createdAt";
       `;
 
       return sendJson(res, 200, {
