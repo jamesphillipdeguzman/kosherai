@@ -698,30 +698,39 @@ export function renderRecipeCommentsDrawer(recipe, state = {}) {
   return `
     <div class="comments-drawer-overlay${noAnimClass}" id="comments-drawer-backdrop" data-recipe-id="${escapeHtml(recipe.id)}" data-close-comments-drawer="true">
       <div class="comments-drawer-panel${noAnimClass}" role="dialog" aria-modal="true" aria-labelledby="comments-drawer-title">
-        <!-- Drawer Header -->
-        <div class="comments-drawer-header">
-          <div style="min-width: 0;">
-            <div class="flex items-center gap-2 mb-1">
-              <span class="px-2 py-0.5 rounded-full text-[10px] font-bold tracking-wider uppercase bg-amber-500/10 text-amber-700 dark:text-amber-400 border border-amber-500/25">
-                ${escapeHtml(recipe.category || recipe.type || 'Recipe')}
-              </span>
-              <span class="text-xs text-slate-500 dark:text-slate-400">
-                Prep: ${escapeHtml(recipe.prepTime || '10m')} • Cook: ${escapeHtml(recipe.cookTime || '20m')}
-              </span>
-            </div>
-            <h2 id="comments-drawer-title" class="text-lg font-black text-slate-900 dark:text-white truncate">
-              ${escapeHtml(recipe.title || recipe.name)}
-            </h2>
-            <div id="comments-drawer-stats" class="flex items-center gap-3 text-xs text-slate-500 dark:text-slate-400 mt-1">
-              ${renderCommentsDrawerStats(interactions, comments.length)}
-            </div>
-          </div>
-          <button id="close-comments-drawer-btn" class="drawer-close-btn" aria-label="Close comments drawer">✕</button>
+        <!-- Compact Mobile Pinned Top Bar (hidden on desktop >= 769px) -->
+        <div class="comments-drawer-mobile-bar">
+          <span class="comments-drawer-mobile-bar-title">💬 Community Tips &amp; Reviews</span>
+          <button type="button" class="drawer-close-btn comments-mobile-close-btn" data-close-comments-drawer="true" aria-label="Close comments drawer">✕</button>
         </div>
 
-        <!-- Scrollable Comments / Tips Feed -->
-        <div class="comments-drawer-body" id="comments-drawer-body">
-          ${renderCommentsDrawerBody(recipe, state)}
+        <!-- Unified Scroll Wrapper on Mobile; Flex Column Container on Desktop -->
+        <div class="comments-drawer-scroll" id="comments-drawer-scroll">
+          <!-- Drawer Header -->
+          <div class="comments-drawer-header">
+            <div style="min-width: 0;">
+              <div class="flex items-center gap-2 mb-1">
+                <span class="px-2 py-0.5 rounded-full text-[10px] font-bold tracking-wider uppercase bg-amber-500/10 text-amber-700 dark:text-amber-400 border border-amber-500/25">
+                  ${escapeHtml(recipe.category || recipe.type || 'Recipe')}
+                </span>
+                <span class="text-xs text-slate-500 dark:text-slate-400">
+                  Prep: ${escapeHtml(recipe.prepTime || '10m')} • Cook: ${escapeHtml(recipe.cookTime || '20m')}
+                </span>
+              </div>
+              <h2 id="comments-drawer-title" class="text-lg font-black text-slate-900 dark:text-white truncate">
+                ${escapeHtml(recipe.title || recipe.name)}
+              </h2>
+              <div id="comments-drawer-stats" class="flex items-center gap-3 text-xs text-slate-500 dark:text-slate-400 mt-1">
+                ${renderCommentsDrawerStats(interactions, comments.length)}
+              </div>
+            </div>
+            <button type="button" id="close-comments-drawer-btn" class="drawer-close-btn comments-desktop-close-btn" aria-label="Close comments drawer">✕</button>
+          </div>
+
+          <!-- Scrollable Comments / Tips Feed -->
+          <div class="comments-drawer-body" id="comments-drawer-body">
+            ${renderCommentsDrawerBody(recipe, state)}
+          </div>
         </div>
 
         <!-- Add Comment Form -->
@@ -737,7 +746,7 @@ export function renderRecipeCommentsDrawer(recipe, state = {}) {
             </div>
           ` : `
           <form id="recipe-comment-form" data-recipe-id="${recipe.id}">
-            <div class="mb-2">
+            <div class="comments-composer-row mb-2">
               <label for="comment-author-input" class="sr-only">Your Name or Role</label>
               <input 
                 type="text" 
@@ -747,14 +756,14 @@ export function renderRecipeCommentsDrawer(recipe, state = {}) {
                 value="${escapeHtml(currentName)}"
               />
             </div>
-            <div class="mb-2">
+            <div class="comments-composer-row mb-2">
               <label for="comment-text-input" class="sr-only">Your Clinical Tip or Review</label>
-              <div class="flex items-start gap-2">
+              <div class="flex items-end gap-2">
                 <textarea 
                   id="comment-text-input" 
-                  class="form-input text-xs w-full py-2 px-3 rounded-lg resize-none flex-1 min-w-0" 
-                  rows="3" 
-                  placeholder="Share a clinical compliance tip, brand recommendation, or substitution (e.g. 'Used non-iodized kosher salt and pure coconut oil')..."
+                  class="form-input comments-composer-textarea text-xs w-full py-2 px-3 rounded-lg resize-none flex-1 min-w-0" 
+                  rows="2" 
+                  placeholder="Share a clinical compliance tip, brand recommendation, or substitution..."
                 >${escapeHtml(state.commentDraftText || '')}</textarea>
                 <button
                   type="button"
@@ -776,7 +785,7 @@ export function renderRecipeCommentsDrawer(recipe, state = {}) {
                     <img
                       src="${escapeHtml(state.commentPhotoPreview)}"
                       alt="Selected photo preview"
-                      class="w-14 h-14 rounded-lg object-cover border border-slate-300 dark:border-slate-600"
+                      class="w-12 h-12 rounded-lg object-cover border border-slate-300 dark:border-slate-600"
                     />
                     <button
                       type="button"
@@ -790,8 +799,8 @@ export function renderRecipeCommentsDrawer(recipe, state = {}) {
                 ` : ''}
               </div>
             </div>
-            <div class="flex justify-between items-center gap-2 flex-wrap">
-              <span class="text-[11px] text-slate-500 dark:text-slate-400">
+            <div class="comments-composer-actions flex justify-between items-center gap-2 flex-wrap">
+              <span class="comments-sync-note text-[11px] text-slate-500 dark:text-slate-400">
                 🔒 Synced to Neon database & cached locally
               </span>
               <button 

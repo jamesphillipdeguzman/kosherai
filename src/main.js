@@ -2399,13 +2399,16 @@ Cracked black pepper`;
       }
     }
 
+    const scrollEl = backdrop.querySelector('#comments-drawer-scroll');
     const bodyEl = backdrop.querySelector('#comments-drawer-body');
     if (bodyEl) {
       const nextBodyHtml = renderCommentsDrawerBody(recipe, state);
       if (bodyEl.innerHTML !== nextBodyHtml) {
-        const prevScrollTop = bodyEl.scrollTop;
+        const prevScrollTop = scrollEl ? scrollEl.scrollTop : bodyEl.scrollTop;
+        const prevBodyTop = bodyEl.scrollTop;
         bodyEl.innerHTML = nextBodyHtml;
-        bodyEl.scrollTop = prevScrollTop;
+        if (scrollEl) scrollEl.scrollTop = prevScrollTop;
+        bodyEl.scrollTop = prevBodyTop;
         bindCommentsBodyListeners(bodyEl);
       }
     }
@@ -2473,33 +2476,96 @@ Cracked black pepper`;
     });
   });
 
-  // Close Comments Drawer
-  const closeCommentsDrawerBtn = document.querySelector('#close-comments-drawer-btn');
-  if (closeCommentsDrawerBtn) {
-    closeCommentsDrawerBtn.addEventListener('click', () => {
-      state.activeCommentDrawerRecipe = null;
-      state.commentsLoadingRecipeId = null;
-      state.editingCommentId = null;
-      state.commentPhotoPreview = null;
-      state.commentDraftText = '';
-      state.commentImageLightboxUrl = null;
-      render();
+  const closeCommentsDrawer = () => {
+    if (typeof window !== 'undefined' && window.__kosheraiCommentsViewportCleanup) {
+      window.__kosheraiCommentsViewportCleanup();
+      window.__kosheraiCommentsViewportCleanup = null;
+    }
+    state.activeCommentDrawerRecipe = null;
+    state.commentsLoadingRecipeId = null;
+    state.editingCommentId = null;
+    state.commentPhotoPreview = null;
+    state.commentDraftText = '';
+    state.commentImageLightboxUrl = null;
+    render();
+  };
+
+  // Close Comments Drawer (Desktop & Mobile Pinned Top Bar)
+  document.querySelectorAll('#close-comments-drawer-btn, .comments-mobile-close-btn').forEach(btn => {
+    btn.addEventListener('click', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      closeCommentsDrawer();
     });
-  }
+  });
 
   const commentsDrawerBackdrop = document.querySelector('#comments-drawer-backdrop');
   if (commentsDrawerBackdrop) {
     commentsDrawerBackdrop.addEventListener('click', (e) => {
-      if (e.target.getAttribute('data-close-comments-drawer') === 'true') {
-        state.activeCommentDrawerRecipe = null;
-        state.commentsLoadingRecipeId = null;
-        state.editingCommentId = null;
-        state.commentPhotoPreview = null;
-        state.commentDraftText = '';
-        state.commentImageLightboxUrl = null;
-        render();
+      if (e.target === commentsDrawerBackdrop && e.target.getAttribute('data-close-comments-drawer') === 'true') {
+        closeCommentsDrawer();
       }
     });
+  }
+
+  // Mobile VisualViewport + Keyboard + Background Scroll Lock Lifecycle
+  if (typeof window !== 'undefined') {
+    if (window.__kosheraiCommentsViewportCleanup) {
+      window.__kosheraiCommentsViewportCleanup();
+      window.__kosheraiCommentsViewportCleanup = null;
+    }
+    if (commentsDrawerBackdrop) {
+      const prevBodyOverflow = document.body.style.overflow;
+      document.body.style.overflow = 'hidden';
+
+      const applyViewportMetrics = () => {
+        if (window.innerWidth > 768) {
+          commentsDrawerBackdrop.style.height = '';
+          commentsDrawerBackdrop.style.top = '';
+          commentsDrawerBackdrop.classList.remove('is-keyboard-open');
+          return;
+        }
+        const vv = window.visualViewport;
+        if (vv) {
+          const isKeyboardOpen = vv.height < window.innerHeight - 90;
+          commentsDrawerBackdrop.style.height = `${Math.round(vv.height)}px`;
+          commentsDrawerBackdrop.style.top = `${Math.round(vv.offsetTop)}px`;
+          commentsDrawerBackdrop.classList.toggle('is-keyboard-open', isKeyboardOpen);
+        }
+      };
+
+      let focusTimer = null;
+      const handleDrawerFocusIn = (e) => {
+        const target = e.target;
+        if (!target || (target.id !== 'comment-author-input' && target.id !== 'comment-text-input')) return;
+        if (window.innerWidth > 768) return;
+        clearTimeout(focusTimer);
+        focusTimer = setTimeout(() => {
+          applyViewportMetrics();
+          if (typeof target.scrollIntoView === 'function') {
+            target.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+          }
+        }, 120);
+      };
+
+      applyViewportMetrics();
+      const vv = window.visualViewport;
+      if (vv) {
+        vv.addEventListener('resize', applyViewportMetrics);
+        vv.addEventListener('scroll', applyViewportMetrics);
+      }
+      commentsDrawerBackdrop.addEventListener('focusin', handleDrawerFocusIn);
+
+      window.__kosheraiCommentsViewportCleanup = () => {
+        clearTimeout(focusTimer);
+        document.body.style.overflow = prevBodyOverflow || '';
+        if (vv) {
+          vv.removeEventListener('resize', applyViewportMetrics);
+          vv.removeEventListener('scroll', applyViewportMetrics);
+        }
+        commentsDrawerBackdrop.removeEventListener('focusin', handleDrawerFocusIn);
+      };
+    }
   }
 
   // Close Comment Image Lightbox
@@ -2536,6 +2602,21 @@ Cracked black pepper`;
   }
 
   bindCommentsBodyListeners(document);
+
+  // Auto-grow Comment Textarea (up to ~4 lines) & preserve draft
+  const commentTextInputEl = document.querySelector('#comment-text-input');
+  if (commentTextInputEl) {
+    const adjustTextareaHeight = () => {
+      const maxPx = window.innerWidth <= 768 ? 84 : 92;
+      commentTextInputEl.style.height = 'auto';
+      commentTextInputEl.style.height = `${Math.min(commentTextInputEl.scrollHeight, maxPx)}px`;
+    };
+    adjustTextareaHeight();
+    commentTextInputEl.addEventListener('input', () => {
+      state.commentDraftText = commentTextInputEl.value;
+      adjustTextareaHeight();
+    });
+  }
 
   // Comment Photo Attachment Controls (compress max 1024px, 0.8 quality)
   const commentPhotoBtn = document.querySelector('#comment-photo-btn');

@@ -317,4 +317,32 @@ console.log('\nTest 7: CookModeTab renders camera upload, preview, lazy image, a
 }
 console.log('  ✅ CookModeTab photo attachment UI & lightbox verified.');
 
+// ----------------------------------------------------
+// Test 8: Mobile Drawer Viewport, Unified Scroll & Keyboard UX
+// ----------------------------------------------------
+console.log('\nTest 8: Mobile drawer unified scroll, 100dvh, safe-area footer & visualViewport handling');
+{
+  const fs = await import('node:fs');
+  const { renderRecipeCommentsDrawer } = await import('../src/components/CookModeTab.js');
+  const drawerHtml = renderRecipeCommentsDrawer(
+    { id: 'lid-tinola', title: 'Low-Iodine Chicken Tinola' },
+    { user: { id: 'u1', name: 'Maria' } }
+  );
+  assert.ok(drawerHtml.includes('comments-drawer-mobile-bar'), 'Compact mobile pinned top bar must render');
+  assert.ok(drawerHtml.includes('id="comments-drawer-scroll"'), 'Unified scroll container must wrap header and comments');
+  assert.ok(drawerHtml.includes('comments-composer-textarea'), 'Auto-growing composer textarea class must be present');
+
+  const cssSrc = fs.readFileSync(new URL('../src/style.css', import.meta.url), 'utf8');
+  assert.ok(cssSrc.includes('height: 100dvh;'), 'Overlay must use 100dvh with 100vh fallback');
+  assert.ok(cssSrc.includes('@media (max-width: 768px)'), 'Mobile drawer rules must be scoped to max-width: 768px');
+  assert.ok(cssSrc.includes('env(safe-area-inset-bottom, 0px)'), 'Mobile composer footer must account for bottom safe-area inset');
+  assert.ok(cssSrc.includes('-webkit-overflow-scrolling: touch;'), 'Unified mobile scroll container must support touch momentum scrolling');
+
+  const mainSrc = fs.readFileSync(new URL('../src/main.js', import.meta.url), 'utf8');
+  assert.ok(mainSrc.includes('window.visualViewport'), 'main.js must listen to visualViewport for mobile keyboard resize');
+  assert.ok(mainSrc.includes('__kosheraiCommentsViewportCleanup'), 'main.js must clean up viewport and focus listeners');
+  assert.ok(mainSrc.includes("scrollIntoView({ block: 'nearest'"), 'main.js must keep focused input visible without resetting scroll');
+}
+console.log('  ✅ Mobile drawer viewport, unified scroll, and keyboard UX verified.');
+
 console.log('\n🎉 ALL RECIPE INTERACTIONS TESTS PASSED SUCCESSFULLY!');
